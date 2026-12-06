@@ -1,9 +1,10 @@
 # Working from the fork
 
 This repository is a fork of [runnane/elegoo-web](https://github.com/runnane/elegoo-web).
-The fork's `main` is upstream's `main` plus our own fixes, and it is the branch
-we build and run from. This file exists only on the fork's `main`. Never put it
-on a branch meant for an upstream pull request.
+The fork's `main` is an exact mirror of upstream's `main`. Our own fixes live
+on `production`, the fork's default branch, which is the branch we build and
+run from. This file exists only on `production`. Never put it on `main` or on a
+branch meant for an upstream pull request.
 
 ## Remotes
 
@@ -22,30 +23,40 @@ git remote set-url --push upstream DISABLED
 ## Taking in upstream changes
 
 ```bash
-git switch main
 git fetch upstream
-git merge upstream/main        # merge, never rebase: main is published
-pnpm install && pnpm gates
+git switch main
+git merge --ff-only upstream/main   # main never has commits of its own
 git push origin main
+git switch production
+git merge main                      # merge, never rebase: production is published
+pnpm install && pnpm gates
+git push origin production
 ```
 
-Then rebuild and restart the container (`docker compose up -d --build`).
+(`gh repo sync bldrdash/elegoo-web --branch main` updates the fork's `main` on
+GitHub without a local checkout. `production` still needs the merge.)
 
-Once one of our fixes has been squash-merged upstream, the merge may conflict on
-the files it touched. Upstream's version is the one to keep.
+Then rebuild and restart the container (`docker compose up -d --build`) from a
+checkout of `production`.
+
+Once one of our fixes has been squash-merged upstream, the merge into
+`production` may conflict on the files it touched. Upstream's version is the one
+to keep.
 
 ## Branches
 
-- `main`: upstream plus our fixes. Deploy from this branch.
-- `fix/*`, `feat/*`: one change each, branched from `upstream/main` rather than
-  from our `main`, so any of them can become a clean upstream pull request.
-  Merge each one into `main` to run it.
+- `main`: upstream's `main`, nothing else. Only ever fast-forwarded. Never commit
+  to it.
+- `production` (default branch): `main` plus our fixes. Deploy from this branch.
+- `fix/*`, `feat/*`: one change each, branched from `main`, so any of them can
+  become a clean upstream pull request. Merge each one into `production` to run
+  it.
 
 ## Sending a change upstream (optional)
 
 ```bash
 git switch fix/some-change
-git fetch upstream && git rebase upstream/main   # this branch only, never main
+git fetch upstream && git rebase upstream/main   # this branch only, never production
 pnpm gates
 git push --force-with-lease origin fix/some-change
 gh pr create --repo runnane/elegoo-web --base main --head bldrdash:fix/some-change
