@@ -24,6 +24,8 @@
  *   - 1024/1025 feed/retract, 2001/2002 tray load/unload: refused (a filament change
  *     under a print).
  *   - 1032..1035 calibrations: refused (they home and probe).
+ *   - 1020 start print: refused. A second start on top of a running job hung a CC2
+ *     (2026-12-05); real Moonraker refuses it too.
  *   - 1028 temperature: allowed only when it carries at least one recognised target and
  *     every recognised target is a finite number with nozzle >= 170 C and bed > 0 C.
  *     Changing a target mid-print is normal; heater-off and a cold nozzle are not. Anything
@@ -44,6 +46,7 @@ const MIN_EXTRUDE_TEMP = 170;
 
 /** What each refused method is called in the refusal message. */
 const REFUSED: ReadonlyMap<number, string> = new Map([
+  [1020, 'starting another print'],
   [1024, 'loading filament'],
   [1025, 'unloading filament'],
   [1026, 'homing'],

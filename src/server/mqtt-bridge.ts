@@ -69,6 +69,8 @@ export class MqttBridge extends EventEmitter {
   /** Foreign register_response topics on our SN already logged (ELEG-247); never reset. */
   private readonly ignoredRegisterTopics = new Set<string>();
   private commandGuard: CommandGuard | null = null;
+  /** The last start-print published, and the printer's answer to it once one arrives. */
+  private lastStart: { id: number; at: number; errorCode: number | null } | null = null;
 
   /**
    * How long to wait after the broker connects before saying out loud that the printer
@@ -86,6 +88,16 @@ export class MqttBridge extends EventEmitter {
    */
   private static readonly HEARTBEAT_INTERVAL_MS = 10_000;
   private static readonly HEARTBEAT_TIMEOUT_MS = 65_000;
+
+  /**
+   * A second start-print inside this window after one the printer accepted (or has not
+   * answered yet) is dropped. Measured 2026-12-05: OrcaSlicer's Moonraker upload with
+   * print=true was followed in the same second by its own /printer/print/start, so the
+   * printer got two 1020s for one file, answered both with error_code 0, and hung: Printing
+   * with nothing heating, MQTT silent, Stop freezing the panel. Real Moonraker refuses a
+   * start while one is running; this is the backstop for every surface that does not ask.
+   */
+  private static readonly START_DEDUPE_MS = 30_000;
 
   /**
    * @param initialSn Serial number already known from config or the cache. When set,
@@ -322,6 +334,9 @@ export class MqttBridge extends EventEmitter {
         const result = data.result as Record<string, unknown> | undefined;
         const code = result?.error_code ?? data.error_code;
         log.info(`Start print answered: error_code=${String(code)}`);
+        if (this.lastStart && data.id === this.lastStart.id && typeof code === 'number') {
+          this.lastStart.errorCode = code;
+        }
       }
       this.emit('response', method, data);
     } else if (topic.includes('/api_status')) {
@@ -482,6 +497,14 @@ export class MqttBridge extends EventEmitter {
       return null;
     }
     if (!this.client || !this.sn) return null;
+    if (method === START_PRINT_METHOD && this.startInFlight()) {
+      const secs = Math.round((Date.now() - this.lastStart!.at) / 1000);
+      log.warn(
+        `Dropped a second start-print ${secs}s after the last one, which the printer ` +
+          'accepted or has not answered yet. Two starts in a row hang this printer.',
+      );
+      return null;
+    }
     this.commandId++;
     const topic = `elegoo/${this.sn}/${this.clientId}/api_request`;
     // A start-print always leaves with a complete `config` block, whichever surface sent
@@ -490,8 +513,21 @@ export class MqttBridge extends EventEmitter {
     const msg = { id: this.commandId, method, params: sent };
     this.client.publish(topic, JSON.stringify(msg));
     this.emit('raw', 'sent', topic, msg);
-    if (method === START_PRINT_METHOD) log.info(`Start print sent: ${JSON.stringify(sent)}`);
+    if (method === START_PRINT_METHOD) {
+      this.lastStart = { id: msg.id, at: Date.now(), errorCode: null };
+      log.info(`Start print sent: ${JSON.stringify(sent)}`);
+    }
     return msg.id;
+  }
+
+  /**
+   * True while a recent start-print stands: sent inside `START_DEDUPE_MS` and either
+   * accepted (error_code 0) or not answered yet. A refused start does not block a retry.
+   */
+  private startInFlight(): boolean {
+    const last = this.lastStart;
+    if (!last || Date.now() - last.at >= MqttBridge.START_DEDUPE_MS) return false;
+    return last.errorCode === null || last.errorCode === 0;
   }
 
   /** Force a reconnect by tearing down the old client and calling connect() again */
@@ -559,6 +595,7 @@ export class MqttBridge extends EventEmitter {
     this._registerAttempts = 0;
     this._rejected = false;
     this.lastOwnResponseAt = 0;
+    this.lastStart = null;
     this.sawPrinterMessage = false;
     if (wasUp) this.emit('disconnected');
 

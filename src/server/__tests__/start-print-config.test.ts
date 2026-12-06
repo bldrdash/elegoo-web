@@ -182,6 +182,56 @@ describe('MqttBridge start-print', () => {
   });
 });
 
+describe('MqttBridge second start-print', () => {
+  const starts = (sent: () => Record<string, unknown>[]) =>
+    sent().filter((m) => m.method === 1020).length;
+
+  it('drops a second start while the first is unanswered, as OrcaSlicer sent it', () => {
+    vi.useFakeTimers();
+    const { bridge, register, sent } = bridgeWithClient();
+    register();
+    expect(bridge.sendCommand(1020, { filename: 'fixture.gcode' })).not.toBeNull();
+    expect(bridge.sendCommand(1020, { filename: 'fixture.gcode' })).toBeNull();
+    expect(starts(sent)).toBe(1);
+    expect(logged.warn.mock.calls.map(([m]) => String(m))).toContainEqual(
+      expect.stringContaining('Dropped a second start-print'),
+    );
+  });
+
+  it('drops a second start after the printer accepted the first', () => {
+    vi.useFakeTimers();
+    const { bridge, register, answer, sent } = bridgeWithClient();
+    register();
+    const id = bridge.sendCommand(1020, { filename: 'fixture.gcode' });
+    answer({ id, method: 1020, result: { error_code: 0 } });
+    vi.advanceTimersByTime(20_000);
+    expect(bridge.sendCommand(1020, { filename: 'fixture.gcode' })).toBeNull();
+    expect(starts(sent)).toBe(1);
+  });
+
+  it('lets a retry through once the printer refused the first', () => {
+    vi.useFakeTimers();
+    const { bridge, register, answer, sent } = bridgeWithClient();
+    register();
+    const id = bridge.sendCommand(1020, { filename: 'fixture.gcode' });
+    answer({ id, method: 1020, result: { error_code: 1003 } });
+    expect(bridge.sendCommand(1020, { filename: 'fixture.gcode' })).not.toBeNull();
+    expect(starts(sent)).toBe(2);
+  });
+
+  it('lets the next start through after 30 s', () => {
+    vi.useFakeTimers();
+    const { bridge, register, answer, sent } = bridgeWithClient();
+    register();
+    const id = bridge.sendCommand(1020, { filename: 'fixture.gcode' });
+    answer({ id, method: 1020, result: { error_code: 0 } });
+    vi.advanceTimersByTime(30_000);
+    answer({ type: 'PONG' });
+    expect(bridge.sendCommand(1020, { filename: 'other.gcode' })).not.toBeNull();
+    expect(starts(sent)).toBe(2);
+  });
+});
+
 describe('MqttBridge heartbeat', () => {
   const connects = (clients: EventEmitter[]) => clients.length;
 

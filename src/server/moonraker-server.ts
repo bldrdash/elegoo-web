@@ -76,6 +76,22 @@ function jsonResult(res: ServerResponse, data: unknown, status = 200): void {
   res.end(body);
 }
 
+/**
+ * A response with no `{result: …}` envelope. Moonraker answers /server/files/upload this way
+ * (its FileUploadHandler writes the dict straight out), and OrcaSlicer reads `print_started`
+ * at the top level: wrapped, it read false and sent its own /printer/print/start right after
+ * the upload had already started the print, so the printer got two starts (2026-12-05).
+ */
+function jsonBare(res: ServerResponse, data: unknown, status = 200): void {
+  res.writeHead(status, { 'Content-Type': 'application/json' });
+  res.end(JSON.stringify(data));
+}
+
+/** What a start-print answers when the bridge or the print guard did not send it. */
+const START_REFUSED =
+  'Start not sent: a print is already starting or running (a second start hangs this ' +
+  'printer), or the printer is not connected.';
+
 function jsonError(res: ServerResponse, message: string, code = 400): void {
   res.writeHead(code, {
     'Content-Type': 'application/json',
@@ -719,8 +735,12 @@ export class MoonrakerServer {
       // ── Print control ──
       case 'printer.print.start': {
         const filename = params.filename as string;
-        if (filename) {
-          this.bridge.sendCommand(1020, { filename, storage_media: 'local' });
+        if (
+          filename &&
+          this.bridge.sendCommand(1020, { filename, storage_media: 'local' }) === null
+        ) {
+          client.ws.send(rpcError(msg.id, 409, START_REFUSED));
+          break;
         }
         client.ws.send(rpcResult(msg.id, 'ok'));
         break;
@@ -1431,15 +1451,22 @@ export class MoonrakerServer {
     if (urlPath === '/printer/print/start' && method === 'POST') {
       const filename = query.filename;
       if (filename) {
-        this.bridge.sendCommand(1020, { filename, storage_media: 'local' });
-        jsonResult(res, 'ok');
+        if (this.bridge.sendCommand(1020, { filename, storage_media: 'local' }) === null) {
+          jsonError(res, START_REFUSED, 409);
+        } else {
+          jsonResult(res, 'ok');
+        }
       } else {
         readBody(req)
           .then((body) => {
             const parsed = JSON.parse(body);
             if (parsed.filename) {
-              this.bridge.sendCommand(1020, { filename: parsed.filename, storage_media: 'local' });
-              jsonResult(res, 'ok');
+              const sent = this.bridge.sendCommand(1020, {
+                filename: parsed.filename,
+                storage_media: 'local',
+              });
+              if (sent === null) jsonError(res, START_REFUSED, 409);
+              else jsonResult(res, 'ok');
             } else {
               jsonError(res, 'filename required');
             }
@@ -2355,7 +2382,7 @@ export class MoonrakerServer {
 
         // Only proxy gcodes to printer; config files are not supported
         if (root !== 'gcodes') {
-          jsonResult(res, {
+          jsonBare(res, {
             item: {
               path: fullPath,
               root,
@@ -2412,21 +2439,25 @@ export class MoonrakerServer {
           void cacheGcodeBuffer(fileName, fileData, this.config);
         }
 
-        // Refresh file list from printer
-        this.bridge.sendCommand(1044, { storage_media: 'local' });
+        // Refresh the file list from the printer, but not when the upload is about to start a
+        // print: the listing reply let the precache start a /download from the printer in the
+        // same second as the start (2026-12-05). ElegooSlicer sends the start alone, so this
+        // does too; the next listing (Files view, idle precache) picks the file up.
+        if (!startPrint) this.bridge.sendCommand(1044, { storage_media: 'local' });
 
-        // Start print if requested
-        if (startPrint) {
-          // The plate side comes from the G-code the slicer just sent; the bridge fills the
-          // rest of the start config with the vendor defaults (start-print-config.ts).
+        // Start print if requested. The plate side comes from the G-code the slicer just
+        // sent; the bridge fills the rest of the start config with the vendor defaults
+        // (start-print-config.ts). `print_started` reports whether the start actually went
+        // out: the bridge drops one that would follow another too closely.
+        const printStarted =
+          startPrint &&
           this.bridge.sendCommand(1020, {
             filename: fileName,
             storage_media: 'local',
             config: { print_layout: printLayoutFromGcode(fileData) },
-          });
-        }
+          }) !== null;
 
-        jsonResult(res, {
+        jsonBare(res, {
           item: {
             path: fullPath,
             root: 'gcodes',
@@ -2434,7 +2465,8 @@ export class MoonrakerServer {
             size: totalBytes,
             permissions: 'rw',
           },
-          print_started: startPrint,
+          print_started: printStarted,
+          print_queued: false,
           action: 'create_file',
         });
 

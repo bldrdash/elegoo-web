@@ -20,6 +20,7 @@ const refused = (m: number, p: unknown, s: PrinterStatus | null) =>
 
 /** [method, params, refused while a job is active] */
 const METHODS: Array<[number, unknown, boolean]> = [
+  [1020, { filename: 'fixture.gcode', storage_media: 'local' }, true],
   [1026, { homed_axes: 'xyz' }, true],
   [1026, {}, true],
   [1027, { axes: 'z', distance: 0.1 }, true],
