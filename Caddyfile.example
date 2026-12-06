@@ -1,0 +1,50 @@
+# Sample Caddyfile: HTTPS in front of elegoo-web with Caddy (v2.8+).
+#
+# Copy it to `Caddyfile`, replace the placeholders, then check and load it:
+#   caddy validate --config Caddyfile --adapter caddyfile
+#   caddy reload   --config Caddyfile --adapter caddyfile
+#
+# elegoo-web has no login of its own: reads (status, camera, metrics) are open to
+# anyone who can reach it, and writes are only protected when SERVICE_API_KEY is
+# set. Before exposing it beyond the LAN, keep the basic_auth block below, or the
+# @notlan LAN-only block, or both. See .agents/security.md.
+
+printer.example.com {
+	# Optional: allow only LAN clients. Adjust the ranges to your network.
+	# @notlan not remote_ip 192.168.0.0/16 10.0.0.0/8 172.16.0.0/12
+	# respond @notlan 403
+
+	# Password for the whole site. Generate the hash with:
+	#   caddy hash-password --plaintext '<your-password>'
+	# elegoo-web ignores a forwarded `Authorization: Basic` header (it reads it as
+	# "no API key"), so this works with or without SERVICE_API_KEY. With both, API
+	# clients send the key as `X-Api-Key: <key>`, because the Authorization header
+	# is taken by basic_auth.
+	basic_auth {
+		admin <bcrypt-hash-from-caddy-hash-password>
+	}
+
+	encode zstd gzip
+
+	# Web UI, REST API, /ws WebSocket, /mcp, and the /moonraker and /octoprint
+	# compatibility routes all live on the service port. Caddy proxies WebSocket
+	# upgrades without extra configuration.
+	# Upstream: `localhost:8088` when elegoo-web runs on this host, or
+	# `elegoo-web:8088` when Caddy is in the same Docker Compose network.
+	reverse_proxy localhost:8088 {
+		# The camera (/api/stream) is an endless MJPEG response: flush every
+		# frame immediately instead of buffering.
+		flush_interval -1
+	}
+}
+
+# Optional: the Moonraker-compatible port (:7125) for Mainsail, Fluidd,
+# KlipperScreen and slicers. Most clients can instead use
+# https://printer.example.com/moonraker on the site above. Slicers and
+# KlipperScreen cannot send a basic_auth password, so this site has none; keep it
+# LAN-only and set SERVICE_API_KEY.
+# moonraker.example.com {
+# 	@notlan not remote_ip 192.168.0.0/16 10.0.0.0/8 172.16.0.0/12
+# 	respond @notlan 403
+# 	reverse_proxy localhost:7125
+# }
