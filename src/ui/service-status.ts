@@ -250,7 +250,18 @@ export function renderServiceStatus(): void {
 
 /* ─── System Info (rendered into dropdown) ─── */
 
-let lastSysKey = '';
+/**
+ * The element System Info was last written into, and what was written. This runs on
+ * every render frame, and a frame that would write the same markup into the same element
+ * writes nothing.
+ *
+ * It used to compare a key of the serial and the OTA version only, so a change in any
+ * other row never reached the page. A tab left open while the printer moved to a new
+ * DHCP address kept showing the old IP through every reconnect, although each reconnect
+ * delivered the new one. Comparing the markup itself redraws on any change to what the
+ * rows show.
+ */
+let lastSys: { el: HTMLElement; html: string } | null = null;
 
 export function renderSystemInfo(state: PrinterState): void {
   const container = $('system-info');
@@ -258,10 +269,6 @@ export function renderSystemInfo(state: PrinterState): void {
 
   const attrs = state.attributes;
   if (!attrs) return;
-
-  const key = JSON.stringify([attrs.sn, attrs.software_version?.ota_version]);
-  if (key === lastSysKey) return;
-  lastSysKey = key;
 
   // Everything here comes from 1001 (GET_ATTRIBUTES). There used to be a second loop
   // over `state.systemInfo`, filled from method 1062 — it never produced a single row,
@@ -291,5 +298,7 @@ export function renderSystemInfo(state: PrinterState): void {
   }
   html += '</div>';
 
+  if (lastSys?.el === container && lastSys.html === html) return;
+  lastSys = { el: container, html };
   container.innerHTML = html;
 }
