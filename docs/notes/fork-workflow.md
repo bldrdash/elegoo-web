@@ -108,7 +108,7 @@ and put them in a separate **private** repository, e.g. `bldrdash/elegoo-web-ci`
         - uses: actions/checkout@v4
           with:
             repository: bldrdash/elegoo-web
-            ref: main
+            ref: production
         # ... build, push the image, deploy ...
   ```
 
