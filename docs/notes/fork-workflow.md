@@ -68,13 +68,15 @@ they document. See `AGENTS.md`.
 
 ## Files that stay local
 
-The running deployment's `docker-compose.yml`, `elegoo-data/`,
+The running deployment's `docker-compose.yml`, `Caddyfile`, `elegoo-data/`,
 `elegoo-model-cache/` and `.env` are never committed, because this fork is
-public. `.env` is in `.gitignore`. The others are listed in each checkout's
-`.git/info/exclude`, which is not versioned, so add them there in every new clone:
+public. (`Caddyfile` holds the `basic_auth` password hash; the committed
+template is `Caddyfile.example`.) `.env` is in `.gitignore`. The others are
+listed in each checkout's `.git/info/exclude`, which is not versioned, so add
+them there in every new clone:
 
 ```bash
-printf '%s\n' docker-compose.yml elegoo-data/ elegoo-model-cache/ >> .git/info/exclude
+printf '%s\n' docker-compose.yml Caddyfile elegoo-data/ elegoo-model-cache/ >> .git/info/exclude
 ```
 
 ## GitHub Actions
