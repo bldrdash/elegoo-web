@@ -62,6 +62,7 @@ import {
   isProtectedDbNamespace,
   MOONRAKER_UNAUTHORIZED,
 } from './moonraker-auth.js';
+import { printLayoutFromGcode } from './start-print-config.js';
 
 const log = getLogger('MoonrakerSrv');
 
@@ -2416,7 +2417,13 @@ export class MoonrakerServer {
 
         // Start print if requested
         if (startPrint) {
-          this.bridge.sendCommand(1020, { filename: fileName, storage_media: 'local' });
+          // The plate side comes from the G-code the slicer just sent; the bridge fills the
+          // rest of the start config with the vendor defaults (start-print-config.ts).
+          this.bridge.sendCommand(1020, {
+            filename: fileName,
+            storage_media: 'local',
+            config: { print_layout: printLayoutFromGcode(fileData) },
+          });
         }
 
         jsonResult(res, {

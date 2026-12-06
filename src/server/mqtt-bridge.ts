@@ -8,8 +8,12 @@ import { EventEmitter } from 'events';
 import WebSocket from 'ws';
 import { getLogger } from './logger.js';
 import { type MqttPhase, mqttPhase } from '../types.js';
+import { withStartConfig } from './start-print-config.js';
 
 const log = getLogger('MQTT');
+
+/** CC2 method 1020, StartPrint. */
+const START_PRINT_METHOD = 1020;
 
 /** Client-facing SDCP video-stream errors: fixed text, never an exception's (ELEG-238). */
 export const SDCP_ERROR_CREATE = 'Could not open the SDCP WebSocket (see the service log)';
@@ -56,7 +60,8 @@ export class MqttBridge extends EventEmitter {
   private _brokerConnected = false;
   private _registerAttempts = 0;
   private _rejected = false;
-  private heartbeatMissed = 0;
+  /** When the printer last answered on our own api_response topic (`Date.now()`). */
+  private lastOwnResponseAt = 0;
   private silenceTimer: ReturnType<typeof setTimeout> | null = null;
   /** The delayed connect() scheduled by a heartbeat-forced reconnect. */
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
@@ -71,6 +76,16 @@ export class MqttBridge extends EventEmitter {
    * enough to beat a human reaching for the journal.
    */
   private static readonly SILENCE_WARN_MS = 30_000;
+
+  /**
+   * Heartbeat timing, taken from Elegoo's own client library for the CC2
+   * (`elegoo_fdm_cc2_protocol.cpp` in elegooofficial/elegoo-link): a PING every 10 s, and
+   * the session counts as dead after 65 s without an answer. This used to be a PING every
+   * 30 s and a reconnect as soon as one went unanswered for 30 s, which tore the session
+   * down during a print start when the printer is slow to answer.
+   */
+  private static readonly HEARTBEAT_INTERVAL_MS = 10_000;
+  private static readonly HEARTBEAT_TIMEOUT_MS = 65_000;
 
   /**
    * @param initialSn Serial number already known from config or the cache. When set,
@@ -215,10 +230,13 @@ export class MqttBridge extends EventEmitter {
     // Only a response on our own client topic proves our session is alive.
     // endsWith('/api_response') is not enough: `elegoo/#` stays subscribed when
     // the SN is already known, so other clients' responses arrive here too.
-    if (topic.endsWith(`/${this.clientId}/api_response`)) this.heartbeatMissed = 0;
-    // ...and proves the printer is not the silent one, which is what separates
-    // `awaiting_sn` from a genuine registration problem (ELEG-59).
-    this.sawPrinterMessage = true;
+    if (topic.endsWith(`/${this.clientId}/api_response`)) this.lastOwnResponseAt = Date.now();
+    // Any message the PRINTER published proves it is not the silent one, which is what
+    // separates `awaiting_sn` from a genuine registration problem (ELEG-59). Not one a
+    // client published: `elegoo/#` also delivers our own api_register and api_request
+    // back to us, so counting those let the bridge's own registration retries satisfy
+    // the silence watch while the printer said nothing at all.
+    if (!/\/api_(register|request)$/.test(topic)) this.sawPrinterMessage = true;
 
     // Discover SN from any elegoo/<sn>/... topic
     if (!this.sn && topic.startsWith('elegoo/')) {
@@ -288,9 +306,23 @@ export class MqttBridge extends EventEmitter {
         this._rejected = true;
         this.stopRegisterRetry();
         this.startSlowRegisterRetry();
+      } else {
+        // Neither success nor "too many clients": say so, or the journal shows only
+        // "Retrying registration..." and the answer is lost.
+        log.warn(
+          `Registration not accepted (error=${String(data.error)}, code=${String(data.code)})`,
+        );
       }
     } else if (topic.includes('/api_response')) {
       const method = data.method as number;
+      // The printer's answer to a start-print is the most direct evidence of whether it
+      // took the job, and nothing else records it. Our own topic only: `elegoo/#` also
+      // delivers other clients' replies.
+      if (method === START_PRINT_METHOD && topic.endsWith(`/${this.clientId}/api_response`)) {
+        const result = data.result as Record<string, unknown> | undefined;
+        const code = result?.error_code ?? data.error_code;
+        log.info(`Start print answered: error_code=${String(code)}`);
+      }
       this.emit('response', method, data);
     } else if (topic.includes('/api_status')) {
       this.emit('status', data);
@@ -399,12 +431,14 @@ export class MqttBridge extends EventEmitter {
 
   private startHeartbeat(): void {
     this.stopHeartbeat();
-    this.heartbeatMissed = 0;
+    this.lastOwnResponseAt = Date.now();
     this.heartbeatTimer = setInterval(() => {
       if (this.client && this.sn) {
-        this.heartbeatMissed++;
-        if (this.heartbeatMissed >= 2) {
-          log.warn('Heartbeat timeout (2 missed) — forcing reconnect...');
+        const silentMs = Date.now() - this.lastOwnResponseAt;
+        if (silentMs >= MqttBridge.HEARTBEAT_TIMEOUT_MS) {
+          log.warn(
+            `Heartbeat timeout (no reply for ${Math.round(silentMs / 1000)}s) — forcing reconnect...`,
+          );
           this.stopHeartbeat();
           this._connected = false;
           // Reconnect: destroy the dead client and create a fresh one
@@ -416,7 +450,7 @@ export class MqttBridge extends EventEmitter {
           JSON.stringify({ type: 'PING' }),
         );
       }
-    }, 30_000);
+    }, MqttBridge.HEARTBEAT_INTERVAL_MS);
   }
 
   private stopHeartbeat(): void {
@@ -450,9 +484,13 @@ export class MqttBridge extends EventEmitter {
     if (!this.client || !this.sn) return null;
     this.commandId++;
     const topic = `elegoo/${this.sn}/${this.clientId}/api_request`;
-    const msg = { id: this.commandId, method, params };
+    // A start-print always leaves with a complete `config` block, whichever surface sent
+    // it (start-print-config.ts says why).
+    const sent = method === START_PRINT_METHOD ? withStartConfig(params) : params;
+    const msg = { id: this.commandId, method, params: sent };
     this.client.publish(topic, JSON.stringify(msg));
     this.emit('raw', 'sent', topic, msg);
+    if (method === START_PRINT_METHOD) log.info(`Start print sent: ${JSON.stringify(sent)}`);
     return msg.id;
   }
 
@@ -520,7 +558,7 @@ export class MqttBridge extends EventEmitter {
     this._brokerConnected = false;
     this._registerAttempts = 0;
     this._rejected = false;
-    this.heartbeatMissed = 0;
+    this.lastOwnResponseAt = 0;
     this.sawPrinterMessage = false;
     if (wasUp) this.emit('disconnected');
 
